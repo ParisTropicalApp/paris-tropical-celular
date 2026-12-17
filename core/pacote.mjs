@@ -1,12 +1,16 @@
 // Formato dos pacotes que o celular envia ao computador (já decifrados). Lógica pura (sem banco).
 // O celular SÓ CRIA registros; cada item traz o uuid que o celular lhe deu, e é por ele que o computador
-// reconhece um item já recebido (importação idempotente). Tipos aceitos: 'cliente', 'despesa' (pedidos na etapa 4).
+// reconhece um item já recebido (importação idempotente). Tipos aceitos: 'cliente', 'despesa', 'pedido'.
+// cliente.dados = os mesmos campos de prepararCliente (core/clientes.mjs): tipo, nome, documento, telefone, e-mail, endereço…
 // despesa.dados = { data, fornecedor, descricao, categoria_uuid, total_cents, vencimento, observacoes,
 //                   pagamento: { conta_uuid, forma } | null, foto: 'data:image/jpeg;base64,…' | null }
+// pedido.dados  = { codigo: 'CEL-XXXX', cliente_uuid | null, venda_direta, cliente_nome, data_emissao, data_entrega, hora_entrega,
+//                   entrega_tipo, local_entrega, desconto_tipo, desconto_valor, taxa_entrega_cents, sinal_tipo, sinal_valor,
+//                   observacoes, itens: [{ produto_uuid, quantidade_milli }] }   (o preço é o do computador na hora de importar)
 
 export const FORMATO = 'pt-pacote';
 export const VERSAO = 1;
-export const TIPOS = ['cliente', 'despesa'];
+export const TIPOS = ['cliente', 'despesa', 'pedido'];
 export const MAX_ITENS = 500;
 
 const RE_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;

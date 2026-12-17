@@ -44,3 +44,16 @@ button.link { background: none; border: 0; color: var(--cor); text-decoration: u
 .oculto { display: none !important; }
 footer { text-align: center; margin-top: 1rem; }
 .carregando { text-align: center; color: var(--suave); margin-top: 3rem; }
+/* etapa 4: pedidos e clientes */
+.acoes-inicio button.grande { margin: .6rem 0; }
+button.principal.tijolo { background: var(--tijolo); border-color: var(--tijolo); }
+textarea { display: block; width: 100%; margin-top: .25rem; font: inherit; padding: .7rem; border: 1px solid var(--borda); border-radius: 10px; resize: vertical; }
+details { margin-top: 1rem; border: 1px solid var(--borda); border-radius: 10px; padding: .6rem .8rem; }
+summary { color: var(--cor); font-weight: 600; cursor: pointer; }
+form h2 { font-size: 1rem; margin: 1.2rem 0 .3rem; color: var(--cor); }
+.itens .item { border: 1px solid var(--borda); border-radius: 10px; padding: .5rem; margin: .5rem 0; }
+.item-linha2 { display: flex; align-items: center; gap: .6rem; margin-top: .4rem; }
+.item-linha2 .qtd { width: 6rem; margin: 0; }
+.duas { display: grid; grid-template-columns: 1fr 1fr; gap: .6rem; }
+.resumo { margin-top: 1rem; padding: .8rem; background: var(--cor-clara); border-radius: 10px; }
+.resumo .total { font-size: 1.15rem; font-weight: 700; color: var(--cor); margin: .2rem 0; }

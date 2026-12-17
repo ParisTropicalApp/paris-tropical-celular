@@ -43,11 +43,18 @@ export const listarFila = () => tx(['fila'], 'readonly', (t) => pedido(t.objectS
 export const gravarNaFila = (item) => tx(['fila'], 'readwrite', (t) => { t.objectStore('fila').put(item); });
 export const listarHistorico = () => tx(['historico'], 'readonly', (t) => pedido(t.objectStore('historico').getAll()));
 
-/** O computador confirmou: sai da fila e entra no histórico (sem a foto, para não ocupar espaço). */
+/** Para o histórico só o necessário para mostrar: sem foto e, dos clientes, sem CPF/endereço (já estão no computador). */
+function resumirParaHistorico(item) {
+  const d = item.dados;
+  if (item.tipo === 'cliente') return { tipo: d.tipo, nome: d.nome, telefone: d.telefone };
+  return { ...d, foto: d.foto ? '[foto]' : null };
+}
+
+/** O computador confirmou: sai da fila e entra no histórico. */
 export const confirmarRecebido = (item) => tx(['fila', 'historico'], 'readwrite', async (t) => {
   t.objectStore('fila').delete(item.uuid);
   const h = t.objectStore('historico');
-  h.put({ ...item, estado: 'recebido', recebido_em: new Date().toISOString(), dados: { ...item.dados, foto: item.dados.foto ? '[foto]' : null } });
+  h.put({ ...item, estado: 'recebido', recebido_em: new Date().toISOString(), dados: resumirParaHistorico(item) });
   const todos = await pedido(h.getAll());
   todos.sort((a, b) => (a.recebido_em < b.recebido_em ? 1 : -1)).slice(MAX_HISTORICO).forEach((x) => h.delete(x.uuid));
 });

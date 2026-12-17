@@ -1,10 +1,14 @@
-// Paris Tropical no celular (PWA). Etapa 3: configurar, despesas rápidas com foto do recibo, fila que funciona sem internet.
+// Paris Tropical no celular (PWA). Etapas 3–4: despesas rápidas com foto do recibo, clientes novos e pedidos rápidos;
+// fila que funciona sem internet. Clientes e pedidos usam AS MESMAS regras do computador (core/clientes.mjs, core/documentos.mjs).
 // O celular SÓ CRIA; corrigir e alterar é no computador. Tudo o que vai ao Gist sai cifrado (mesma cifra do computador).
 // Uma despesa é gravada primeiro aqui (IndexedDB) e só sai da fila quando o computador a importa
 // (o computador apaga o pacote do Gist: é a "confirmação de recebimento").
 import { criarChave, exportarChave, importarChave, cifrar, decifrar } from './core/cifra.mjs';
 import { montarPacote } from './core/pacote.mjs';
 import { paraCentavos, formatarReais } from './core/dinheiro.mjs';
+import { prepararCliente, candidatosDuplicados } from './core/clientes.mjs';
+import { calcularDocumento, prepararDocumento, paraMilli, formatarQuantidade, formatarNumero } from './core/documentos.mjs';
+import { UFS, soDigitos, formatarTelefone } from './core/validate.mjs';
 import { criarTransporteGist, RE_GIST_ID, RE_TOKEN } from './sync/gist.mjs';
 import { reduzirFoto } from './imagem.js';
 import * as banco from './banco.js';
@@ -102,7 +106,11 @@ async function sincronizar({ silencioso = false } = {}) {
     await banco.gravarConfig('ultima_sync', new Date().toISOString());
     est.mensagem = silencioso ? null : { tipo: 'ok', texto: 'Sincronizado.' };
   } catch (e) {
-    est.mensagem = { tipo: 'erro', texto: e.dados?.semRede || /fetch|network|internet/i.test(e.message) ? 'Sem internet: o que foi salvo fica guardado e vai quando a conexão voltar.' : e.message };
+    const semRede = e.dados?.semRede || /fetch|network|internet/i.test(e.message);
+    const texto = semRede ? 'Sem internet: o que foi salvo fica guardado e vai quando a conexão voltar.' : e.message;
+    // não apagar a confirmação "guardado no celular": as duas mensagens ficam juntas
+    const anterior = est.mensagem?.tipo === 'ok' && est.mensagem.texto !== 'Sincronizado.' ? `${est.mensagem.texto} ` : '';
+    est.mensagem = { tipo: anterior && semRede ? 'info' : 'erro', texto: anterior + texto };
   } finally {
     est.sincronizando = false;
     await carregarTudo();
@@ -117,6 +125,8 @@ function ir(t) { tela = t; desenhar(); window.scrollTo(0, 0); }
 function desenhar() {
   if (!est.config) return raiz.replaceChildren(telaConectar());
   if (tela === 'despesa') return raiz.replaceChildren(telaDespesa());
+  if (tela === 'cliente') return raiz.replaceChildren(telaCliente());
+  if (tela === 'pedido') return raiz.replaceChildren(telaPedido());
   if (tela === 'config') return raiz.replaceChildren(telaConfig());
   return raiz.replaceChildren(telaInicio());
 }
@@ -155,11 +165,30 @@ function contagens() {
 function linhaItem(i) {
   const d = i.dados;
   const selo = i.estado === 'espera' ? h('span', { class: 'selo espera' }, 'Em espera')
-    : i.estado === 'enviado' ? h('span', { class: 'selo enviado' }, 'Enviada')
-      : h('span', { class: 'selo ok' }, 'Recebida ✓');
+    : i.estado === 'enviado' ? h('span', { class: 'selo enviado' }, 'Enviado')
+      : h('span', { class: 'selo ok' }, 'Recebido ✓');
+  if (i.tipo === 'cliente') {
+    return h('li', {}, h('div', { class: 'linha1' }, h('strong', {}, `👤 ${d.nome}`)), h('div', { class: 'linha2' }, d.telefone ? formatarTelefone(d.telefone) : 'sem telefone', ' ', selo));
+  }
+  if (i.tipo === 'pedido') {
+    const oficial = (est.inst?.pedidos_a_receber || []).find((p) => p.uuid === i.uuid);
+    return h('li', {},
+      h('div', { class: 'linha1' }, h('strong', {}, `🧾 ${oficial ? oficial.numero : d.codigo} · ${d.cliente_rotulo || 'Venda direta'}`), h('span', { class: 'valor' }, formatarReais(d.total_estimado_cents))),
+      h('div', { class: 'linha2' }, d.data_entrega ? `entrega ${dataBR(d.data_entrega)}${d.hora_entrega ? ` ${d.hora_entrega}` : ''}` : 'sem data de entrega', ' ', selo));
+  }
   return h('li', {},
     h('div', { class: 'linha1' }, h('strong', {}, d.descricao), h('span', { class: 'valor' }, formatarReais(d.total_cents))),
     h('div', { class: 'linha2' }, dataBR(d.data), d.fornecedor ? ` · ${d.fornecedor}` : '', d.foto ? ' · 📷' : '', d.pagamento ? '' : ' · a pagar', ' ', selo));
+}
+
+/** Grava na fila do celular (ANTES de qualquer envio), volta ao início e tenta enviar. */
+async function guardar(tipo, dados, mensagem, erroEl, botao) {
+  const item = { tipo, uuid: crypto.randomUUID(), criado_em: new Date().toISOString(), estado: 'espera', dados };
+  try { await banco.gravarNaFila(item); } catch (e) { erroEl.textContent = `Não foi possível guardar no celular: ${e.message}`; botao.disabled = false; return; }
+  await carregarTudo();
+  est.mensagem = { tipo: 'ok', texto: mensagem };
+  ir('inicio');
+  sincronizar({ silencioso: true });
 }
 
 function telaInicio() {
@@ -169,12 +198,15 @@ function telaInicio() {
   return h('div', {},
     topo('Paris Tropical'),
     h('section', { class: 'cartao estado' },
-      h('div', {}, espera.length ? `${espera.length} despesa(s) em espera de envio` : 'Nada em espera de envio'),
-      enviados.length > 0 && h('div', {}, `${enviados.length} enviada(s), aguardando o computador`),
+      h('div', {}, espera.length ? `${espera.length} item(ns) em espera de envio` : 'Nada em espera de envio'),
+      enviados.length > 0 && h('div', {}, `${enviados.length} enviado(s), aguardando o computador`),
       velhos.length > 0 && h('div', { class: 'alerta' }, `⚠ ${velhos.length} item(ns) há mais de um dia sem chegar ao computador. Abra o app com internet e confira se o programa do computador está sincronizando.`),
       h('div', { class: 'suave' }, est.inst ? `Dados do computador de ${dataHora(est.inst.gerado_em)}` : 'Ainda sem dados do computador'),
       msg),
-    h('button', { class: 'grande principal', type: 'button', onClick: () => ir('despesa') }, '+ Nova despesa'),
+    h('div', { class: 'acoes-inicio' },
+      h('button', { class: 'grande principal', type: 'button', onClick: () => ir('pedido') }, '+ Novo pedido'),
+      h('button', { class: 'grande principal tijolo', type: 'button', onClick: () => ir('despesa') }, '+ Nova despesa'),
+      h('button', { class: 'grande', type: 'button', onClick: () => ir('cliente') }, '+ Novo cliente')),
     h('button', { class: 'grande', type: 'button', disabled: est.sincronizando, onClick: () => sincronizar() }, est.sincronizando ? 'Sincronizando…' : '🔄 Sincronizar'),
     recentes.length > 0 && h('section', { class: 'cartao' }, h('h2', {}, 'Recentes'), h('ul', { class: 'lista' }, recentes.map(linhaItem))),
     h('footer', {}, h('button', { class: 'link', type: 'button', onClick: () => ir('config') }, 'Configuração')));
@@ -261,6 +293,208 @@ function telaDespesa() {
   return h('div', {}, topo('Nova despesa', true), h('section', { class: 'cartao' }, form));
 }
 
+// ---------- novo cliente (todos os campos do computador; obrigatórios só tipo e nome) ----------
+/** Clientes conhecidos no celular: os do computador (instantâneo) + os criados aqui e ainda não confirmados. */
+function clientesConhecidos() {
+  const doComputador = (est.inst?.clientes || []).map((c) => ({ id: c.uuid, uuid: c.uuid, tipo: c.tipo, nome: c.nome, telefone: c.telefone, novo: false }));
+  const vistos = new Set(doComputador.map((c) => c.uuid));
+  const daqui = est.fila.filter((i) => i.tipo === 'cliente' && !vistos.has(i.uuid))
+    .map((i) => ({ id: i.uuid, uuid: i.uuid, tipo: i.dados.tipo, nome: i.dados.nome, telefone: i.dados.telefone, documento: i.dados.documento, data_nascimento: i.dados.data_nascimento, novo: true }));
+  return [...doComputador, ...daqui].sort((a, b) => a.nome.localeCompare(b.nome, 'pt-BR'));
+}
+
+function telaCliente() {
+  const erro = h('p', { class: 'msg erro', role: 'alert' });
+  const aviso = h('div');
+  const tipo = h('select', {}, h('option', { value: 'PF' }, 'Pessoa física'), h('option', { value: 'PJ' }, 'Pessoa jurídica'));
+  const nome = h('input', { maxlength: 150, required: true, autocomplete: 'off' });
+  const documento = h('input', { inputmode: 'numeric', autocomplete: 'off', placeholder: 'opcional' });
+  const rotuloDoc = h('span', {}, 'CPF');
+  const nascimento = h('input', { type: 'date', max: hojeLocal() });
+  const blocoNasc = h('label', {}, 'Data de nascimento (opcional)', nascimento);
+  const telefone = h('input', { type: 'tel', inputmode: 'tel', autocomplete: 'off', placeholder: '(34) 99999-0000' });
+  const email = h('input', { type: 'email', inputmode: 'email', autocomplete: 'off', autocapitalize: 'off', placeholder: 'opcional' });
+  const end = Object.fromEntries(['cep', 'logradouro', 'numero', 'complemento', 'bairro', 'cidade'].map((k) => [k, h('input', { autocomplete: 'off' })]));
+  end.cep.setAttribute('inputmode', 'numeric');
+  const uf = h('select', {}, h('option', { value: '' }, '—'), UFS.map((u) => h('option', { value: u, selected: u === 'MG' }, u)));
+  const obs = h('textarea', { rows: 3, maxlength: 2000, placeholder: 'opcional' });
+  const ajustarTipo = () => { const pf = tipo.value === 'PF'; rotuloDoc.textContent = pf ? 'CPF (opcional)' : 'CNPJ (opcional)'; blocoNasc.classList.toggle('oculto', !pf); };
+  tipo.addEventListener('change', ajustarTipo);
+  ajustarTipo();
+
+  let confirmarDuplicado = false;
+  const salvar = h('button', { class: 'grande principal' }, 'Salvar');
+  const form = h('form', { onSubmit: async (ev) => {
+    ev.preventDefault();
+    erro.textContent = '';
+    const { dados, erros } = prepararCliente({
+      tipo: tipo.value, nome: nome.value, documento: documento.value, data_nascimento: nascimento.value || null,
+      telefone: telefone.value, email: email.value, observacoes: obs.value,
+      endereco: { ...Object.fromEntries(Object.entries(end).map(([k, el]) => [k, el.value])), uf: uf.value && (end.cidade.value || end.logradouro.value) ? uf.value : '' },
+    });
+    if (erros.length) { erro.textContent = erros.join(' '); confirmarDuplicado = false; salvar.textContent = 'Salvar'; return; }
+    if (!confirmarDuplicado) {
+      const lista = clientesConhecidos();
+      const parecidos = candidatosDuplicados(dados, lista).map((c) => c.registro);
+      const tel = dados.telefone && soDigitos(dados.telefone);
+      for (const c of lista) if (tel && soDigitos(c.telefone || '') === tel && !parecidos.includes(c)) parecidos.push(c);
+      if (parecidos.length) {
+        aviso.replaceChildren(h('div', { class: 'alerta' }, 'Já existe: ', parecidos.map((c) => `${c.nome}${c.telefone ? ` (${formatarTelefone(c.telefone)})` : ''}`).join('; '), '. É a mesma pessoa? Se não for, toque de novo em "Salvar mesmo assim".'));
+        confirmarDuplicado = true; salvar.textContent = 'Salvar mesmo assim';
+        aviso.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        return;
+      }
+    }
+    salvar.disabled = true;
+    await guardar('cliente', dados, 'Cliente guardado no celular.', erro, salvar);
+  } },
+  h('label', {}, 'Tipo', tipo),
+  h('label', {}, 'Nome', nome),
+  h('label', {}, rotuloDoc, documento),
+  blocoNasc,
+  h('label', {}, 'Telefone / WhatsApp', telefone),
+  h('label', {}, 'E-mail', email),
+  h('details', {}, h('summary', {}, 'Endereço (opcional)'),
+    h('label', {}, 'CEP', end.cep), h('label', {}, 'Rua / avenida', end.logradouro), h('label', {}, 'Número', end.numero),
+    h('label', {}, 'Complemento', end.complemento), h('label', {}, 'Bairro', end.bairro), h('label', {}, 'Cidade', end.cidade), h('label', {}, 'UF', uf)),
+  h('label', {}, 'Observações', obs),
+  aviso, erro, salvar);
+  setTimeout(() => nome.focus(), 50);
+  return h('div', {}, topo('Novo cliente', true), h('section', { class: 'cartao' }, form));
+}
+
+// ---------- novo pedido (cálculos com as mesmas regras do computador; o preço final é o do computador) ----------
+function codigoProvisorio() {
+  const letras = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'; // sem 0/O e 1/I, que se confundem
+  return `CEL-${[...crypto.getRandomValues(new Uint8Array(4))].map((b) => letras[b % letras.length]).join('')}`;
+}
+/** "10" ou "10,5" (%) -> pontos-base (1000 / 1050); valor em R$ -> centavos. */
+function lerValor(tipo, texto) {
+  if (!tipo || !String(texto).trim()) return 0;
+  if (tipo === 'valor') return paraCentavos(texto);
+  const n = Number(String(texto).replace(',', '.'));
+  return Number.isFinite(n) ? Math.round(n * 100) : NaN;
+}
+
+function telaPedido() {
+  const inst = est.inst || {};
+  const produtos = (inst.produtos || []).slice().sort((a, b) => a.nome.localeCompare(b.nome, 'pt-BR'));
+  const erro = h('p', { class: 'msg erro', role: 'alert' });
+  const clientes = clientesConhecidos();
+  const cliente = h('select', {},
+    h('option', { value: '' }, '— Venda direta (sem cadastro) —'),
+    clientes.map((c) => h('option', { value: c.uuid }, `${c.nome}${c.novo ? ' (novo)' : ''}`)));
+  const nomeLivre = h('input', { maxlength: 150, placeholder: 'opcional', autocomplete: 'off' });
+  const blocoNomeLivre = h('label', {}, 'Nome de quem comprou', nomeLivre);
+  cliente.addEventListener('change', () => blocoNomeLivre.classList.toggle('oculto', !!cliente.value));
+
+  // itens
+  const linhas = [];
+  const listaItens = h('div', { class: 'itens' });
+  function novaLinha() {
+    const prod = h('select', {}, h('option', { value: '' }, 'Produto…'),
+      produtos.map((p) => h('option', { value: p.uuid, disabled: p.preco_cents == null }, `${p.nome} — ${p.preco_cents == null ? 'sem preço' : `${formatarReais(p.preco_cents)}/${p.unidade}`}`)));
+    const qtd = h('input', { inputmode: 'decimal', value: '1', 'aria-label': 'Quantidade', class: 'qtd' });
+    const linha = { prod, qtd };
+    const el = h('div', { class: 'item' }, prod, h('div', { class: 'item-linha2' }, h('span', { class: 'suave' }, 'Qtd.'), qtd,
+      h('button', { type: 'button', class: 'link', onClick: () => { linhas.splice(linhas.indexOf(linha), 1); el.remove(); recalcular(); } }, 'Remover')));
+    prod.addEventListener('change', recalcular);
+    qtd.addEventListener('input', recalcular);
+    linhas.push(linha);
+    listaItens.append(el);
+    return linha;
+  }
+  const itensValidos = () => linhas.map((l) => {
+    const p = produtos.find((x) => x.uuid === l.prod.value);
+    const q = paraMilli(l.qtd.value);
+    return p && Number.isInteger(q) && q > 0 ? { p, q } : null;
+  });
+
+  // entrega, desconto, sinal
+  const dataEntrega = h('input', { type: 'date', min: hojeLocal() });
+  const horaEntrega = h('input', { type: 'time' });
+  let entrega = false;
+  const local = h('input', { maxlength: 300, placeholder: 'endereço da entrega' });
+  const taxa = h('input', { inputmode: 'decimal', placeholder: '0,00' });
+  const blocoEntrega = h('div', { class: 'oculto' }, h('label', {}, 'Local de entrega', local), h('label', {}, 'Taxa de entrega (R$)', taxa));
+  const escolha = (v) => { entrega = v; bRet.classList.toggle('ativo', !v); bEnt.classList.toggle('ativo', v); blocoEntrega.classList.toggle('oculto', !v); recalcular(); };
+  const bRet = h('button', { type: 'button', class: 'opcao ativo', onClick: () => escolha(false) }, 'Retirada');
+  const bEnt = h('button', { type: 'button', class: 'opcao', onClick: () => escolha(true) }, 'Entrega');
+  const tipoSel = () => h('select', {}, h('option', { value: '' }, 'Nenhum'), h('option', { value: 'valor' }, 'R$'), h('option', { value: 'pct' }, '%'));
+  const descTipo = tipoSel(); const descValor = h('input', { inputmode: 'decimal', placeholder: '0' });
+  const sinalTipo = tipoSel(); const sinalValor = h('input', { inputmode: 'decimal', placeholder: '0' });
+  for (const el of [taxa, descTipo, descValor, sinalTipo, sinalValor]) el.addEventListener('input', recalcular);
+  const obs = h('textarea', { rows: 3, maxlength: 1800, placeholder: 'ex.: sinal de R$ 50 recebido por Pix (conta Inter); sabores; recados' });
+  const resumo = h('div', { class: 'resumo' });
+
+  function montarEntrada() {
+    const ok = itensValidos().filter(Boolean);
+    return {
+      cliente_id: cliente.value ? 1 : null, venda_direta: !cliente.value, cliente_nome: cliente.value ? '' : nomeLivre.value,
+      data_emissao: hojeLocal(), data_entrega: dataEntrega.value, hora_entrega: horaEntrega.value,
+      entrega_tipo: entrega ? 'entrega' : 'retirada', local_entrega: entrega ? local.value : '',
+      desconto_tipo: descTipo.value || null, desconto_valor: lerValor(descTipo.value, descValor.value),
+      taxa_entrega_cents: entrega ? (paraCentavos(taxa.value) ?? 0) : 0,
+      sinal_tipo: sinalTipo.value || null, sinal_valor: lerValor(sinalTipo.value, sinalValor.value),
+      observacoes: obs.value,
+      itens: ok.map(({ p, q }) => ({ produto_id: 1, descricao: p.nome, unidade: p.unidade, quantidade_milli: q, preco_unit_cents: p.preco_cents })),
+    };
+  }
+  function recalcular() {
+    const c = calcularDocumento(montarEntrada());
+    resumo.replaceChildren(
+      h('div', {}, `Subtotal ${formatarReais(c.subtotal)}`, c.desconto ? ` · desconto ${formatarReais(c.desconto)}` : '', c.taxa_entrega ? ` · entrega ${formatarReais(c.taxa_entrega)}` : ''),
+      h('div', { class: 'total' }, `Total estimado ${formatarReais(c.total)}`),
+      c.sinal ? h('div', {}, `Sinal pedido ${formatarReais(c.sinal)} · restante ${formatarReais(c.saldo)}`) : null,
+      h('div', { class: 'suave' }, 'Preços do computador de ', dataHora(inst.gerado_em), '. O preço final é o do computador ao receber o pedido.'));
+  }
+
+  const salvar = h('button', { class: 'grande principal' }, 'Salvar pedido');
+  const form = h('form', { onSubmit: async (ev) => {
+    ev.preventDefault();
+    erro.textContent = '';
+    const erros = [];
+    if (itensValidos().some((x) => !x)) erros.push('Confira os itens: escolha o produto e uma quantidade maior que zero (ou remova a linha).');
+    const entrada = montarEntrada();
+    const v = prepararDocumento(entrada, 'PED', { hoje: hojeLocal() });
+    erros.push(...v.erros);
+    if (entrada.data_entrega && entrada.data_entrega < hojeLocal()) erros.push('A data de entrega já passou.');
+    if (erros.length) { erro.textContent = erros.join(' '); return; }
+    salvar.disabled = true;
+    const c = calcularDocumento(entrada);
+    const escolhido = clientes.find((x) => x.uuid === cliente.value);
+    await guardar('pedido', {
+      codigo: codigoProvisorio(), cliente_uuid: cliente.value || null, venda_direta: !cliente.value, cliente_nome: v.dados.cliente_nome_livre,
+      data_emissao: v.dados.data_emissao, data_entrega: v.dados.data_entrega, hora_entrega: v.dados.hora_entrega,
+      entrega_tipo: v.dados.entrega_tipo, local_entrega: v.dados.local_entrega,
+      desconto_tipo: v.dados.desconto_tipo, desconto_valor: v.dados.desconto_valor, taxa_entrega_cents: v.dados.taxa_entrega_cents,
+      sinal_tipo: v.dados.sinal_tipo, sinal_valor: v.dados.sinal_valor, observacoes: v.dados.observacoes,
+      itens: itensValidos().map(({ p, q }) => ({ produto_uuid: p.uuid, quantidade_milli: q })),
+      // só para mostrar no celular (o computador ignora):
+      cliente_rotulo: escolhido ? escolhido.nome : (v.dados.cliente_nome_livre || 'Venda direta'),
+      total_estimado_cents: c.total, resumo_itens: itensValidos().map(({ p, q }) => `${formatarQuantidade(q)} ${p.unidade} ${p.nome}`).join('; '),
+    }, 'Pedido guardado no celular.', erro, salvar);
+  } },
+  !produtos.length && h('p', { class: 'msg erro' }, 'Ainda não chegaram os produtos do computador: sincronize com internet.'),
+  h('label', {}, 'Cliente', cliente),
+  blocoNomeLivre,
+  h('h2', {}, 'Itens'), listaItens,
+  h('button', { type: 'button', onClick: () => { novaLinha().prod.focus(); } }, '+ Adicionar produto'),
+  h('h2', {}, 'Entrega'),
+  h('div', { class: 'opcoes' }, bRet, bEnt),
+  h('div', { class: 'duas' }, h('label', {}, 'Data', dataEntrega), h('label', {}, 'Hora', horaEntrega)),
+  blocoEntrega,
+  h('details', {}, h('summary', {}, 'Desconto e sinal (opcional)'),
+    h('div', { class: 'duas' }, h('label', {}, 'Desconto', descTipo), h('label', {}, 'Valor', descValor)),
+    h('div', { class: 'duas' }, h('label', {}, 'Sinal a pedir', sinalTipo), h('label', {}, 'Valor', sinalValor)),
+    h('p', { class: 'suave' }, 'Pagamento já recebido? Escreva nas observações: ele é registrado no Caixa ao conferir o pedido no computador.')),
+  h('label', {}, 'Observações', obs),
+  resumo, erro, salvar);
+  novaLinha();
+  recalcular();
+  return h('div', {}, topo('Novo pedido', true), h('section', { class: 'cartao' }, form));
+}
+
 function telaConfig() {
   const { espera, enviados } = contagens();
   const pendentes = espera.length + enviados.length;
@@ -270,7 +504,7 @@ function telaConfig() {
       h('p', {}, `Conectado em ${dataHora(est.config.conectado_em)}`),
       h('p', { class: 'suave' }, 'Se a senha de sincronização mudar no computador, conecte de novo: a fila deste celular fica guardada.'),
       h('button', { type: 'button', class: 'grande', onClick: async () => { await banco.gravarConfig('conexao', null); est.config = null; desenhar(); } }, 'Conectar de novo'),
-      pendentes > 0 && h('p', { class: 'msg erro' }, `Atenção: ${pendentes} despesa(s) ainda não chegaram ao computador. Não apague os dados do app antes de sincronizar.`)));
+      pendentes > 0 && h('p', { class: 'msg erro' }, `Atenção: ${pendentes} item(ns) ainda não chegaram ao computador. Não apague os dados do app antes de sincronizar.`)));
 }
 
 // ---------- início ----------
