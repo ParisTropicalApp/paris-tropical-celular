@@ -1,0 +1,46 @@
+/* Paris Tropical no celular: telas simples, botões grandes, uma coluna. */
+:root { --cor: #8b2f4b; --cor-clara: #f4dfe5; --tijolo: #a4462c; --fundo: #fbf6f3; --texto: #1f2937; --suave: #6b7280; --borda: #e5d9d3; --ok: #1b6e3a; --erro: #9b1c1c; --aviso: #8a5a00; }
+* { box-sizing: border-box; }
+html, body { margin: 0; background: var(--fundo); color: var(--texto); font: 16px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+body { padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); }
+main { max-width: 560px; margin: 0 auto; padding: 0 .8rem 2rem; }
+.topo { display: flex; align-items: center; gap: .6rem; padding: .9rem 0 .6rem; }
+.topo h1 { font-size: 1.25rem; margin: 0; color: var(--cor); }
+.topo .logo { width: 34px; height: 34px; border-radius: 8px; }
+.topo .voltar { font-size: 1.8rem; line-height: 1; background: none; border: 0; color: var(--cor); padding: 0 .4rem; }
+.cartao { background: #fff; border: 1px solid var(--borda); border-radius: 12px; padding: 1rem; margin: .8rem 0; }
+.cartao h2 { font-size: 1rem; margin: 0 0 .5rem; }
+.estado div { margin: .15rem 0; }
+.alerta { color: var(--aviso); background: #fff4d6; border-radius: 8px; padding: .5rem; }
+.suave { color: var(--suave); font-size: .9rem; }
+label { display: block; font-size: .9rem; color: var(--suave); margin: .7rem 0 0; }
+input, select { display: block; width: 100%; margin-top: .25rem; font: inherit; color: var(--texto); padding: .7rem; border: 1px solid var(--borda); border-radius: 10px; background: #fff; }
+input:focus, select:focus { outline: 2px solid var(--cor); border-color: transparent; }
+button { font: inherit; padding: .7rem 1rem; border-radius: 10px; border: 1px solid var(--borda); background: #fff; color: var(--texto); }
+button:disabled { opacity: .6; }
+button.principal { background: var(--cor); border-color: var(--cor); color: #fff; font-weight: 600; }
+button.grande { display: block; width: 100%; padding: 1rem; margin: .8rem 0; font-size: 1.05rem; }
+button.link { background: none; border: 0; color: var(--cor); text-decoration: underline; padding: .4rem 0; }
+.opcoes { display: flex; gap: .5rem; margin-top: 1rem; }
+.opcao { flex: 1; }
+.opcao.ativo { background: var(--cor-clara); border-color: var(--cor); color: var(--cor); font-weight: 600; }
+.foto { margin-top: 1rem; }
+.foto > button { width: 100%; padding: 1rem; border-style: dashed; }
+.com-foto img { max-width: 100%; max-height: 260px; border-radius: 8px; display: block; }
+.msg { min-height: 1.2rem; margin: .6rem 0 0; }
+.msg.erro { color: var(--erro); }
+.msg.ok { color: var(--ok); }
+.msg.info { color: var(--suave); }
+.lista { list-style: none; margin: 0; padding: 0; }
+.lista li { padding: .6rem 0; border-top: 1px solid var(--borda); }
+.lista li:first-child { border-top: 0; }
+.linha1 { display: flex; justify-content: space-between; gap: .5rem; }
+.linha2 { color: var(--suave); font-size: .88rem; }
+.valor { white-space: nowrap; font-variant-numeric: tabular-nums; }
+.selo { display: inline-block; font-size: .78rem; padding: .05rem .5rem; border-radius: 999px; margin-left: .2rem; }
+.selo.espera { background: #fbe8cc; color: #8a4a00; }
+.selo.enviado { background: #dbe9f7; color: #1d4a75; }
+.selo.ok { background: #d8efe0; color: #1b5e37; }
+.oculto { display: none !important; }
+footer { text-align: center; margin-top: 1rem; }
+.carregando { text-align: center; color: var(--suave); margin-top: 3rem; }
