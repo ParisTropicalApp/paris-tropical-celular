@@ -57,3 +57,23 @@ form h2 { font-size: 1rem; margin: 1.2rem 0 .3rem; color: var(--cor); }
 .duas { display: grid; grid-template-columns: 1fr 1fr; gap: .6rem; }
 .resumo { margin-top: 1rem; padding: .8rem; background: var(--cor-clara); border-radius: 10px; }
 .resumo .total { font-size: 1.15rem; font-weight: 700; color: var(--cor); margin: .2rem 0; }
+/* etapa 5: consultar e próximas entregas */
+button.grande.destaque { background: #fff4d6; border-color: #e0b84a; color: #7a4d00; font-weight: 700; }
+.abas { display: flex; gap: .4rem; margin-top: .4rem; }
+.abas .aba { flex: 1; padding: .6rem; }
+.abas .aba.ativa { background: var(--cor); border-color: var(--cor); color: #fff; font-weight: 600; }
+.dados-de { margin: 0; }
+.filtros { display: flex; gap: .35rem; overflow-x: auto; padding-bottom: .4rem; margin-bottom: .4rem; }
+.filtros .opcao { flex: 0 0 auto; padding: .45rem .8rem; border-radius: 999px; }
+input[type=search] { margin-bottom: .6rem; }
+.entrega .quando { font-weight: 600; margin: .2rem 0; }
+.entrega .quando.atrasado { color: var(--erro); }
+.itens-ped { margin: .3rem 0; }
+.falta { color: var(--aviso); font-weight: 600; }
+.pago { color: var(--ok); font-weight: 600; }
+.contato { display: flex; gap: 1rem; margin: .4rem 0; }
+.contato a { color: var(--cor); font-weight: 600; text-decoration: none; }
+.acoes-ped { margin-top: .5rem; }
+.acoes-ped button { padding: .6rem .4rem; }
+.selo.marca { display: block; margin: .3rem 0 0; border-radius: 8px; padding: .3rem .6rem; }
+.pagamento { margin-top: .6rem; padding: .6rem; border: 1px dashed var(--borda); border-radius: 10px; }

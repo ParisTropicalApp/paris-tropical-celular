@@ -127,6 +127,7 @@ function desenhar() {
   if (tela === 'despesa') return raiz.replaceChildren(telaDespesa());
   if (tela === 'cliente') return raiz.replaceChildren(telaCliente());
   if (tela === 'pedido') return raiz.replaceChildren(telaPedido());
+  if (tela === 'consultar') return raiz.replaceChildren(telaConsultar());
   if (tela === 'config') return raiz.replaceChildren(telaConfig());
   return raiz.replaceChildren(telaInicio());
 }
@@ -170,6 +171,12 @@ function linhaItem(i) {
   if (i.tipo === 'cliente') {
     return h('li', {}, h('div', { class: 'linha1' }, h('strong', {}, `👤 ${d.nome}`)), h('div', { class: 'linha2' }, d.telefone ? formatarTelefone(d.telefone) : 'sem telefone', ' ', selo));
   }
+  if (i.tipo === 'marcacao') {
+    const p = (est.inst?.proximas_entregas || []).find((x) => x.uuid === d.pedido_uuid) || (est.inst?.pedidos_a_receber || []).find((x) => x.uuid === d.pedido_uuid);
+    return h('li', {},
+      h('div', { class: 'linha1' }, h('strong', {}, `${d.acao === 'entregue' ? '✓ Entregue' : `💰 Pagamento ${formatarReais(d.valor_cents)}`} · ${p ? p.numero : 'pedido'}`)),
+      h('div', { class: 'linha2' }, i.estado !== 'recebido' ? selo : marcacaoPendente(i) ? 'No computador, a conferir' : 'Tratado no computador ✓'));
+  }
   if (i.tipo === 'pedido') {
     const oficial = (est.inst?.pedidos_a_receber || []).find((p) => p.uuid === i.uuid);
     return h('li', {},
@@ -204,6 +211,7 @@ function telaInicio() {
       h('div', { class: 'suave' }, est.inst ? `Dados do computador de ${dataHora(est.inst.gerado_em)}` : 'Ainda sem dados do computador'),
       msg),
     h('div', { class: 'acoes-inicio' },
+      h('button', { class: 'grande destaque', type: 'button', onClick: () => { est.mensagem = null; ir('consultar'); } }, `📋 Próximas entregas${(() => { const n = (est.inst?.proximas_entregas || []).filter((p) => p.data_entrega && p.data_entrega <= hojeLocal()).length; return n ? ` (${n} hoje)` : ''; })()} · Consultar`),
       h('button', { class: 'grande principal', type: 'button', onClick: () => ir('pedido') }, '+ Novo pedido'),
       h('button', { class: 'grande principal tijolo', type: 'button', onClick: () => ir('despesa') }, '+ Nova despesa'),
       h('button', { class: 'grande', type: 'button', onClick: () => ir('cliente') }, '+ Novo cliente')),
@@ -493,6 +501,132 @@ function telaPedido() {
   novaLinha();
   recalcular();
   return h('div', {}, topo('Novo pedido', true), h('section', { class: 'cartao' }, form));
+}
+
+// ---------- consultar (só leitura) + marcar "Entregue" / "Recebi pagamento" (vira aviso no computador) ----------
+const consulta = { aba: 'entregas', filtro: 'hoje', busca: '' };
+const somarDias = (iso, n) => { const d = new Date(`${iso}T12:00:00`); d.setDate(d.getDate() + n); return d.toISOString().slice(0, 10); };
+const linkWhats = (tel) => { const d = soDigitos(tel || ''); return d.length >= 10 ? `https://wa.me/${d.length <= 11 ? `55${d}` : d}` : null; };
+
+/** Uma marcação já recebida pelo computador ainda está lá esperando "Aplicar"? (depois de aplicada/ignorada some da lista) */
+const marcacaoPendente = (i) => i.estado !== 'recebido' || (est.inst?.marcacoes_pendentes || []).includes(i.uuid);
+/** Marcações deste celular para um pedido que ainda não foram aplicadas nem ignoradas no computador. */
+function marcacoesDe(uuidPedido) {
+  return [...est.fila, ...est.historico].filter((i) => i.tipo === 'marcacao' && i.dados.pedido_uuid === uuidPedido && marcacaoPendente(i));
+}
+
+async function guardarMarcacao(dados, mensagem) {
+  const item = { tipo: 'marcacao', uuid: crypto.randomUUID(), criado_em: new Date().toISOString(), estado: 'espera', dados };
+  try { await banco.gravarNaFila(item); } catch (e) { alert(`Não foi possível guardar no celular: ${e.message}`); return; }
+  await carregarTudo();
+  est.mensagem = { tipo: 'ok', texto: mensagem };
+  desenhar();
+  sincronizar({ silencioso: true });
+}
+
+function cartaoEntrega(p) {
+  const hoje = hojeLocal();
+  const quando = !p.data_entrega ? 'Sem data de entrega'
+    : p.data_entrega < hoje ? `⚠ Atrasado: ${dataBR(p.data_entrega)}`
+      : p.data_entrega === hoje ? 'Hoje' : p.data_entrega === somarDias(hoje, 1) ? 'Amanhã' : dataBR(p.data_entrega);
+  const marcas = marcacoesDe(p.uuid);
+  const jaEntregue = marcas.some((m) => m.dados.acao === 'entregue');
+  const pagosAqui = marcas.filter((m) => m.dados.acao === 'pagamento').reduce((s, m) => s + m.dados.valor_cents, 0);
+  const falta = Math.max(0, p.saldo_cents - pagosAqui);
+  const caixaPg = h('div');
+  const contas = est.inst?.contas || [];
+
+  function abrirPagamento() {
+    const valor = h('input', { inputmode: 'decimal', value: falta ? formatarReais(falta).replace(/^R\$\s?/, '') : '' });
+    const conta = h('select', {}, contas.map((c) => h('option', { value: c.uuid }, c.nome)));
+    const forma = h('select', {}, Object.entries(FORMAS).map(([k, t]) => h('option', { value: k }, t)));
+    const erro = h('p', { class: 'msg erro' });
+    caixaPg.replaceChildren(h('div', { class: 'pagamento' },
+      h('div', { class: 'duas' }, h('label', {}, 'Valor (R$)', valor), h('label', {}, 'Conta', conta)),
+      h('label', {}, 'Forma', forma), erro,
+      h('div', { class: 'duas' },
+        h('button', { type: 'button', onClick: () => caixaPg.replaceChildren() }, 'Cancelar'),
+        h('button', { type: 'button', class: 'principal', onClick: () => {
+          const v = paraCentavos(valor.value);
+          if (!Number.isInteger(v) || v <= 0) { erro.textContent = 'Informe o valor recebido.'; return; }
+          guardarMarcacao({ pedido_uuid: p.uuid, acao: 'pagamento', quando: new Date().toISOString(), data: hojeLocal(), valor_cents: v, conta_uuid: conta.value, forma: forma.value, observacao: 'Informado pelo celular' },
+            `Pagamento de ${formatarReais(v)} anotado: aparece no computador para aplicar.`);
+        } }, 'Confirmar'))));
+    valor.focus();
+  }
+
+  return h('li', { class: 'entrega' },
+    h('div', { class: 'linha1' }, h('strong', {}, `${p.numero} · ${p.cliente_nome || 'Venda direta'}`), p.status === 'pronto' && h('span', { class: 'selo ok' }, 'Pronto')),
+    h('div', { class: `quando${p.data_entrega && p.data_entrega < hoje ? ' atrasado' : ''}` }, quando, p.hora_entrega ? ` · ${p.hora_entrega}` : '', p.entrega_tipo === 'entrega' ? ' · 🚗 Entrega' : ' · 🏠 Retirada'),
+    p.entrega_tipo === 'entrega' && p.local_entrega && h('div', { class: 'suave' }, p.local_entrega),
+    h('div', { class: 'itens-ped' }, p.itens.map((i) => `${formatarQuantidade(i.quantidade_milli)} ${i.unidade} ${i.descricao}`).join(' · ')),
+    h('div', { class: 'linha1' }, h('span', {}, `Total ${formatarReais(p.total_cents)}`),
+      falta ? h('span', { class: 'falta' }, `Falta ${formatarReais(falta)}`) : h('span', { class: 'pago' }, 'Pago ✓')),
+    marcas.map((m) => h('div', { class: 'selo enviado marca' }, m.dados.acao === 'entregue' ? '✓ Entregue' : `💰 ${formatarReais(m.dados.valor_cents)}`,
+      m.estado === 'recebido' ? ' · no computador, a conferir' : ' · aguardando envio')),
+    p.telefone && h('div', { class: 'contato' },
+      h('a', { href: `tel:${soDigitos(p.telefone)}` }, `📞 ${formatarTelefone(p.telefone)}`),
+      linkWhats(p.telefone) && h('a', { href: linkWhats(p.telefone), target: '_blank', rel: 'noopener' }, 'WhatsApp')),
+    h('div', { class: 'duas acoes-ped' },
+      h('button', { type: 'button', disabled: jaEntregue, onClick: () => {
+        if (confirm(`Marcar ${p.numero} como entregue?`)) guardarMarcacao({ pedido_uuid: p.uuid, acao: 'entregue', quando: new Date().toISOString(), data: hojeLocal() }, `${p.numero} marcado como entregue: aparece no computador para aplicar.`);
+      } }, jaEntregue ? 'Entregue ✓' : '✓ Entregue'),
+      h('button', { type: 'button', disabled: !contas.length, onClick: abrirPagamento }, '💰 Recebi pagamento')),
+    caixaPg);
+}
+
+function telaConsultar() {
+  const inst = est.inst || {};
+  const hoje = hojeLocal();
+  const msg = est.mensagem && h('p', { class: `msg ${est.mensagem.tipo}`, role: 'status' }, est.mensagem.texto);
+  const abas = h('div', { class: 'abas' }, [['entregas', 'Entregas'], ['produtos', 'Produtos'], ['clientes', 'Clientes']].map(([k, t]) =>
+    h('button', { type: 'button', class: `aba${consulta.aba === k ? ' ativa' : ''}`, onClick: () => { consulta.aba = k; consulta.busca = ''; est.mensagem = null; desenhar(); } }, t)));
+  const corpo = h('div');
+  const norm = (t) => String(t || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+
+  if (consulta.aba === 'entregas') {
+    const filtros = [['hoje', 'Hoje'], ['amanha', 'Amanhã'], ['semana', '7 dias'], ['receber', 'A receber'], ['todos', 'Todos']];
+    const fim = somarDias(hoje, 6);
+    const passa = (p) => ({
+      hoje: p.data_entrega && p.data_entrega <= hoje,
+      amanha: p.data_entrega === somarDias(hoje, 1),
+      semana: p.data_entrega && p.data_entrega <= fim,
+      receber: p.saldo_cents > 0,
+      todos: true,
+    })[consulta.filtro];
+    const lista = (inst.proximas_entregas || []).filter(passa)
+      .sort((a, b) => `${a.data_entrega || '9999'}${a.hora_entrega || ''}`.localeCompare(`${b.data_entrega || '9999'}${b.hora_entrega || ''}`));
+    corpo.append(
+      h('div', { class: 'filtros' }, filtros.map(([k, t]) => h('button', { type: 'button', class: `opcao${consulta.filtro === k ? ' ativo' : ''}`, onClick: () => { consulta.filtro = k; desenhar(); } }, t))),
+      lista.length ? h('ul', { class: 'lista' }, lista.map(cartaoEntrega)) : h('p', { class: 'suave' }, 'Nenhum pedido aberto neste filtro.'));
+  } else {
+    const busca = h('input', { type: 'search', placeholder: consulta.aba === 'produtos' ? 'Buscar produto…' : 'Buscar cliente…', value: consulta.busca, autocomplete: 'off' });
+    const lista = h('ul', { class: 'lista' });
+    const preencher = () => {
+      consulta.busca = busca.value;
+      const q = norm(busca.value);
+      if (consulta.aba === 'produtos') {
+        const itens = (inst.produtos || []).filter((p) => !q || norm(`${p.nome} ${p.categoria}`).includes(q)).sort((a, b) => a.nome.localeCompare(b.nome, 'pt-BR'));
+        lista.replaceChildren(...itens.map((p) => h('li', {},
+          h('div', { class: 'linha1' }, h('strong', {}, p.nome), h('span', { class: 'valor' }, p.preco_cents == null ? 'a combinar' : `${formatarReais(p.preco_cents)}/${p.unidade}`)),
+          (p.categoria || p.descricao) && h('div', { class: 'linha2' }, [p.categoria, p.descricao].filter(Boolean).join(' · ')))));
+      } else {
+        const itens = (inst.clientes || []).filter((c) => !q || norm(c.nome).includes(q) || soDigitos(c.telefone || '').includes(soDigitos(busca.value) || '#')).sort((a, b) => a.nome.localeCompare(b.nome, 'pt-BR'));
+        lista.replaceChildren(...itens.map((c) => h('li', {},
+          h('div', { class: 'linha1' }, h('strong', {}, c.nome)),
+          c.telefone ? h('div', { class: 'contato' }, h('a', { href: `tel:${soDigitos(c.telefone)}` }, `📞 ${formatarTelefone(c.telefone)}`),
+            linkWhats(c.telefone) && h('a', { href: linkWhats(c.telefone), target: '_blank', rel: 'noopener' }, 'WhatsApp'))
+            : h('div', { class: 'linha2' }, 'sem telefone'))));
+      }
+      if (!lista.children.length) lista.replaceChildren(h('li', { class: 'suave' }, 'Nada encontrado.'));
+    };
+    busca.addEventListener('input', preencher);
+    preencher();
+    corpo.append(busca, lista);
+  }
+  return h('div', {}, topo('Consultar', true),
+    h('p', { class: 'suave dados-de' }, inst.gerado_em ? `Dados do computador de ${dataHora(inst.gerado_em)}` : 'Ainda sem dados do computador: sincronize com internet.'),
+    abas, msg, h('section', { class: 'cartao' }, corpo));
 }
 
 function telaConfig() {

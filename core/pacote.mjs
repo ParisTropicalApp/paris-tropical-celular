@@ -7,10 +7,12 @@
 // pedido.dados  = { codigo: 'CEL-XXXX', cliente_uuid | null, venda_direta, cliente_nome, data_emissao, data_entrega, hora_entrega,
 //                   entrega_tipo, local_entrega, desconto_tipo, desconto_valor, taxa_entrega_cents, sinal_tipo, sinal_valor,
 //                   observacoes, itens: [{ produto_uuid, quantidade_milli }] }   (o preço é o do computador na hora de importar)
+// marcacao.dados = { pedido_uuid, acao: 'entregue' | 'pagamento', quando, data, valor_cents, conta_uuid, forma, observacao }
+//                   SÓ AVISA: nada muda no pedido até alguém clicar "Aplicar" em "📱 A conferir".
 
 export const FORMATO = 'pt-pacote';
 export const VERSAO = 1;
-export const TIPOS = ['cliente', 'despesa', 'pedido'];
+export const TIPOS = ['cliente', 'despesa', 'pedido', 'marcacao'];
 export const MAX_ITENS = 500;
 
 const RE_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
