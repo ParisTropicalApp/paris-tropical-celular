@@ -1,11 +1,11 @@
 // Service worker: guarda o "esqueleto" do app para abrir sem internet. Os dados (fila, instantâneo) ficam no IndexedDB;
 // as chamadas ao GitHub nunca passam pelo cache. VERSAO é trocada pelo script preparar-celular a cada publicação,
 // o que faz o celular baixar a versão nova.
-const VERSAO = '0.1.0-202612180055';
+const VERSAO = '0.1.0-202612181347';
 const CACHE = `pt-celular-${VERSAO}`;
 const ARQUIVOS = [
   './', 'index.html', 'estilo.css', 'app.js', 'banco.js', 'imagem.js', 'manifest.webmanifest',
-  'icone-180.png', 'icone-192.png', 'icone-512.png', 'icone-maskable-512.png',
+  'icone-180.png', 'icone-192.png', 'icone-512.png', 'icone-maskable-512.png', 'logo-paris-tropical.png', 'abacaxis.svg',
   'core/erro.mjs', 'core/cifra.mjs', 'core/pacote.mjs', 'core/dinheiro.mjs', 'core/validate.mjs', 'core/clientes.mjs', 'core/documentos.mjs',
   'sync/gist.mjs',
 ];

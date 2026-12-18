@@ -20,6 +20,31 @@ const UM_DIA = 24 * 3600 * 1000;
 const est = { config: null, chave: null, inst: null, fila: [], historico: [], sincronizando: false, mensagem: null, ultimaTentativa: 0 };
 
 // ---------- utilidades ----------
+/** Pix → conta padrão do Pix (escolhida no computador, Caixa ⚙ Contas); Dinheiro → conta de dinheiro vivo.
+ *  Só enquanto a pessoa não mudou a conta à mão. */
+function ligarContaForma(conta, forma, contas, contaPixUuid) {
+  let mudada = false;
+  const propor = () => {
+    const alvo = forma.value === 'pix' ? contaPixUuid : forma.value === 'dinheiro' ? (contas.find((c) => c.tipo === 'dinheiro') || {}).uuid : null;
+    if (!mudada && alvo && contas.some((c) => c.uuid === alvo)) conta.value = alvo;
+  };
+  forma.addEventListener('change', propor);
+  conta.addEventListener('change', () => { mudada = true; });
+  propor();
+}
+
+/** Aviso curto embaixo da tela que some sozinho (confirmações). Erros que pedem ação continuam fixos na tela. */
+let avisoTimer = null;
+function avisar(texto, tipo = 'ok', ms = 4000) {
+  let el = document.getElementById('aviso-rapido');
+  if (!el) { el = document.createElement('div'); el.id = 'aviso-rapido'; el.setAttribute('role', 'status'); el.setAttribute('aria-live', 'polite'); document.body.append(el); }
+  el.className = `aviso-rapido ${tipo}`;
+  el.textContent = texto;
+  el.onclick = () => el.classList.add('oculto');
+  clearTimeout(avisoTimer);
+  avisoTimer = setTimeout(() => el.classList.add('oculto'), ms);
+}
+
 function h(tag, attrs = {}, ...filhos) {
   const el = document.createElement(tag);
   let valor;
@@ -84,7 +109,7 @@ async function conectar({ gist_id, token, senha }) {
 async function sincronizar({ silencioso = false } = {}) {
   if (!est.config || est.sincronizando) return;
   est.sincronizando = true; est.ultimaTentativa = Date.now();
-  if (!silencioso) { est.mensagem = { tipo: 'info', texto: 'Sincronizando…' }; desenhar(); }
+  if (!silencioso) { est.mensagem = null; desenhar(); } // o botão já mostra "Sincronizando…"
   try {
     const g = gist();
     const arquivos = await g.listar();
@@ -104,13 +129,13 @@ async function sincronizar({ silencioso = false } = {}) {
       await banco.gravarNaFila({ ...item, estado: 'enviado', pacote_id: p.id, enviado_em: new Date().toISOString() });
     }
     await banco.gravarConfig('ultima_sync', new Date().toISOString());
-    est.mensagem = silencioso ? null : { tipo: 'ok', texto: 'Sincronizado.' };
+    est.mensagem = null;
+    if (!silencioso) avisar('Sincronizado ✓');
   } catch (e) {
     const semRede = e.dados?.semRede || /fetch|network|internet/i.test(e.message);
-    const texto = semRede ? 'Sem internet: o que foi salvo fica guardado e vai quando a conexão voltar.' : e.message;
-    // não apagar a confirmação "guardado no celular": as duas mensagens ficam juntas
-    const anterior = est.mensagem?.tipo === 'ok' && est.mensagem.texto !== 'Sincronizado.' ? `${est.mensagem.texto} ` : '';
-    est.mensagem = { tipo: anterior && semRede ? 'info' : 'erro', texto: anterior + texto };
+    // sem internet não é erro: o que foi salvo fica na fila (o contador "em espera" mostra) e vai quando a rede voltar
+    if (semRede) { est.mensagem = null; avisar('Sem internet: fica guardado no celular e vai quando a conexão voltar.', 'info', 6000); }
+    else est.mensagem = { tipo: 'erro', texto: e.message }; // erro que pede ação: fica na tela
   } finally {
     est.sincronizando = false;
     await carregarTudo();
@@ -132,9 +157,10 @@ function desenhar() {
   return raiz.replaceChildren(telaInicio());
 }
 
+// banner como no computador: fundo creme com abacaxis; na tela inicial o logo, nas outras "‹" + título
 const topo = (titulo, voltar) => h('header', { class: 'topo' },
-  voltar ? h('button', { class: 'voltar', type: 'button', 'aria-label': 'Voltar', onClick: () => ir('inicio') }, '‹') : h('img', { src: 'icone-192.png', alt: '', class: 'logo' }),
-  h('h1', {}, titulo));
+  voltar ? h('button', { class: 'voltar', type: 'button', 'aria-label': 'Voltar', onClick: () => ir('inicio') }, '‹') : h('img', { src: 'logo-paris-tropical.png', alt: 'Paris Tropical', class: 'logo' }),
+  voltar || titulo !== 'Paris Tropical' ? h('h1', {}, titulo) : null);
 
 function telaConectar() {
   const erro = h('p', { class: 'msg erro', role: 'alert' });
@@ -193,7 +219,7 @@ async function guardar(tipo, dados, mensagem, erroEl, botao) {
   const item = { tipo, uuid: crypto.randomUUID(), criado_em: new Date().toISOString(), estado: 'espera', dados };
   try { await banco.gravarNaFila(item); } catch (e) { erroEl.textContent = `Não foi possível guardar no celular: ${e.message}`; botao.disabled = false; return; }
   await carregarTudo();
-  est.mensagem = { tipo: 'ok', texto: mensagem };
+  avisar(mensagem);
   ir('inicio');
   sincronizar({ silencioso: true });
 }
@@ -212,10 +238,13 @@ function telaInicio() {
       msg),
     h('div', { class: 'acoes-inicio' },
       h('button', { class: 'grande destaque', type: 'button', onClick: () => { est.mensagem = null; ir('consultar'); } }, `📋 Próximas entregas${(() => { const n = (est.inst?.proximas_entregas || []).filter((p) => p.data_entrega && p.data_entrega <= hojeLocal()).length; return n ? ` (${n} hoje)` : ''; })()} · Consultar`),
-      h('button', { class: 'grande principal', type: 'button', onClick: () => ir('pedido') }, '+ Novo pedido'),
-      h('button', { class: 'grande principal tijolo', type: 'button', onClick: () => ir('despesa') }, '+ Nova despesa'),
-      h('button', { class: 'grande', type: 'button', onClick: () => ir('cliente') }, '+ Novo cliente')),
-    h('button', { class: 'grande', type: 'button', disabled: est.sincronizando, onClick: () => sincronizar() }, est.sincronizando ? 'Sincronizando…' : '🔄 Sincronizar'),
+      h('button', { class: 'grande principal vendas', type: 'button', onClick: () => ir('pedido') }, '+ Novo pedido'),
+      h('button', { class: 'grande principal financas', type: 'button', onClick: () => ir('despesa') }, '+ Nova despesa'),
+      h('button', { class: 'grande cadastro', type: 'button', onClick: () => ir('cliente') }, '+ Novo cliente')),
+    // contador = o que ainda não saiu do celular (fica guardado aqui até haver internet)
+    h('button', { class: 'grande sincronizar', type: 'button', disabled: est.sincronizando, onClick: () => sincronizar() },
+      est.sincronizando ? 'Sincronizando…' : '🔄 Sincronizar',
+      !est.sincronizando && espera.length > 0 && h('span', { class: 'contador', 'aria-label': `${espera.length} em espera de envio` }, String(espera.length))),
     recentes.length > 0 && h('section', { class: 'cartao' }, h('h2', {}, 'Recentes'), h('ul', { class: 'lista' }, recentes.map(linhaItem))),
     h('footer', {}, h('button', { class: 'link', type: 'button', onClick: () => ir('config') }, 'Configuração')));
 }
@@ -233,6 +262,7 @@ function telaDespesa() {
   const categoria = h('select', { required: true }, h('option', { value: '' }, 'Escolha…'), cats.map((c) => h('option', { value: c.uuid }, c.nome)));
   const conta = h('select', {}, contas.map((c) => h('option', { value: c.uuid }, c.nome)));
   const forma = h('select', {}, Object.entries(FORMAS).map(([k, t]) => h('option', { value: k }, t)));
+  ligarContaForma(conta, forma, contas, inst.conta_pix_uuid);
   const vencimento = h('input', { type: 'date', min: hojeLocal() });
   let paga = true;
   const blocoPaga = h('div', {}, h('label', {}, 'Conta', conta), h('label', {}, 'Forma', forma));
@@ -283,7 +313,7 @@ function telaDespesa() {
       await banco.gravarNaFila(item); // gravada no celular ANTES de qualquer envio
     } catch (e) { erro.textContent = `Não foi possível guardar no celular: ${e.message}`; salvarBtn.disabled = false; return; }
     await carregarTudo();
-    est.mensagem = { tipo: 'ok', texto: 'Despesa guardada no celular.' };
+    avisar('Despesa guardada no celular.');
     ir('inicio');
     sincronizar({ silencioso: true });
   } },
@@ -504,7 +534,7 @@ function telaPedido() {
 }
 
 // ---------- consultar (só leitura) + marcar "Entregue" / "Recebi pagamento" (vira aviso no computador) ----------
-const consulta = { aba: 'entregas', filtro: 'hoje', busca: '' };
+const consulta = { aba: 'entregas', filtro: 'hoje', busca: '', mes: null, dia: null }; // mes 'AAAA-MM' e dia 'AAAA-MM-DD' da Agenda
 const somarDias = (iso, n) => { const d = new Date(`${iso}T12:00:00`); d.setDate(d.getDate() + n); return d.toISOString().slice(0, 10); };
 const linkWhats = (tel) => { const d = soDigitos(tel || ''); return d.length >= 10 ? `https://wa.me/${d.length <= 11 ? `55${d}` : d}` : null; };
 
@@ -519,7 +549,7 @@ async function guardarMarcacao(dados, mensagem) {
   const item = { tipo: 'marcacao', uuid: crypto.randomUUID(), criado_em: new Date().toISOString(), estado: 'espera', dados };
   try { await banco.gravarNaFila(item); } catch (e) { alert(`Não foi possível guardar no celular: ${e.message}`); return; }
   await carregarTudo();
-  est.mensagem = { tipo: 'ok', texto: mensagem };
+  avisar(mensagem);
   desenhar();
   sincronizar({ silencioso: true });
 }
@@ -540,8 +570,14 @@ function cartaoEntrega(p) {
     const valor = h('input', { inputmode: 'decimal', value: falta ? formatarReais(falta).replace(/^R\$\s?/, '') : '' });
     const conta = h('select', {}, contas.map((c) => h('option', { value: c.uuid }, c.nome)));
     const forma = h('select', {}, Object.entries(FORMAS).map(([k, t]) => h('option', { value: k }, t)));
+    ligarContaForma(conta, forma, contas, est.inst?.conta_pix_uuid);
     const erro = h('p', { class: 'msg erro' });
+    const poeValor = (c) => { valor.value = formatarReais(c).replace(/^R\$\s?/, ''); };
+    const rapidos = falta > 0 && h('div', { class: 'valores-rapidos' },
+      h('button', { type: 'button', onClick: () => poeValor(falta) }, `Tudo o que falta · ${formatarReais(falta)}`),
+      falta >= 200 && h('button', { type: 'button', onClick: () => poeValor(Math.round(falta / 2)) }, `Metade · ${formatarReais(Math.round(falta / 2))}`));
     caixaPg.replaceChildren(h('div', { class: 'pagamento' },
+      rapidos,
       h('div', { class: 'duas' }, h('label', {}, 'Valor (R$)', valor), h('label', {}, 'Conta', conta)),
       h('label', {}, 'Forma', forma), erro,
       h('div', { class: 'duas' },
@@ -575,11 +611,52 @@ function cartaoEntrega(p) {
     caixaPg);
 }
 
+// Agenda do celular: mês compacto (cada dia mostra quantos pedidos em andamento tem; mais pedidos = cor mais forte)
+// e, embaixo, os pedidos do dia tocado, com os mesmos cartões de "Entregas". Só pedidos abertos/prontos (os que o computador manda).
+const MESES = ['Janeiro', 'Fevereiro', 'Março', 'Abril', 'Maio', 'Junho', 'Julho', 'Agosto', 'Setembro', 'Outubro', 'Novembro', 'Dezembro'];
+const DIAS_SEMANA = ['D', 'S', 'T', 'Q', 'Q', 'S', 'S'];
+function agendaCelular(pedidos, hoje) {
+  const mes = consulta.mes || hoje.slice(0, 7);
+  const dia = consulta.dia || hoje;
+  const porDia = new Map();
+  for (const p of pedidos) if (p.data_entrega) porDia.set(p.data_entrega, [...(porDia.get(p.data_entrega) || []), p]);
+  const [ano, m] = mes.split('-').map(Number);
+  const primeiro = `${mes}-01`;
+  const semana = (iso) => new Date(`${iso}T12:00:00`).getDay();
+  const diasNoMes = new Date(ano, m, 0).getDate();
+  const mudarMes = (n) => { const d = new Date(ano, m - 1 + n, 1); consulta.mes = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`; desenhar(); };
+  const celulas = [];
+  for (let i = 0; i < semana(primeiro); i++) celulas.push(h('span', { class: 'ag-vazio' }));
+  for (let d = 1; d <= diasNoMes; d++) {
+    const iso = `${mes}-${String(d).padStart(2, '0')}`;
+    const n = (porDia.get(iso) || []).length;
+    const classes = ['ag-dia', n ? `ag-n${Math.min(n, 3)}` : '', iso === hoje ? 'ag-hoje' : '', iso === dia ? 'ag-escolhido' : '', n && iso < hoje ? 'ag-atrasado' : ''].filter(Boolean).join(' ');
+    celulas.push(h('button', { type: 'button', class: classes, 'aria-label': `${d}: ${n} pedido${n === 1 ? '' : 's'}`, 'aria-pressed': iso === dia, onClick: () => { consulta.dia = iso; desenhar(); } },
+      h('span', { class: 'ag-num' }, String(d)), n ? h('span', { class: 'ag-qtd' }, String(n)) : null));
+  }
+  const doMes = pedidos.filter((p) => p.data_entrega && p.data_entrega.startsWith(mes)).length;
+  const semData = pedidos.filter((p) => !p.data_entrega).length;
+  const doDia = (porDia.get(dia) || []).sort((a, b) => (a.hora_entrega || '99').localeCompare(b.hora_entrega || '99'));
+  const nomeDia = new Date(`${dia}T12:00:00`).toLocaleDateString('pt-BR', { weekday: 'long', day: 'numeric', month: 'long' });
+  return [
+    h('div', { class: 'ag-cabeca' },
+      h('button', { type: 'button', 'aria-label': 'Mês anterior', onClick: () => mudarMes(-1) }, '‹'),
+      h('strong', {}, `${MESES[m - 1]} ${ano}`),
+      h('button', { type: 'button', 'aria-label': 'Próximo mês', onClick: () => mudarMes(1) }, '›')),
+    h('div', { class: 'ag-grade' }, DIAS_SEMANA.map((t) => h('span', { class: 'ag-sem' }, t)), celulas),
+    h('p', { class: 'suave ag-resumo' }, `${doMes} pedido${doMes === 1 ? '' : 's'} em andamento neste mês`, semData ? ` · ${semData} sem data` : '',
+      (mes !== hoje.slice(0, 7) || dia !== hoje) ? h('button', { type: 'button', class: 'link ag-ir-hoje', onClick: () => { consulta.mes = null; consulta.dia = null; desenhar(); } }, 'Voltar a hoje') : null),
+    h('p', { class: 'suave ag-legenda' }, 'Cor mais forte = mais pedidos · borda vermelha = atrasado'),
+    h('h2', { class: 'ag-titulo-dia' }, nomeDia.charAt(0).toUpperCase() + nomeDia.slice(1)),
+    doDia.length ? h('ul', { class: 'lista' }, doDia.map(cartaoEntrega)) : h('p', { class: 'suave' }, 'Nenhum pedido em andamento neste dia.'),
+  ];
+}
+
 function telaConsultar() {
   const inst = est.inst || {};
   const hoje = hojeLocal();
   const msg = est.mensagem && h('p', { class: `msg ${est.mensagem.tipo}`, role: 'status' }, est.mensagem.texto);
-  const abas = h('div', { class: 'abas' }, [['entregas', 'Entregas'], ['produtos', 'Produtos'], ['clientes', 'Clientes']].map(([k, t]) =>
+  const abas = h('div', { class: 'abas' }, [['entregas', 'Entregas'], ['agenda', 'Agenda'], ['produtos', 'Produtos'], ['clientes', 'Clientes']].map(([k, t]) =>
     h('button', { type: 'button', class: `aba${consulta.aba === k ? ' ativa' : ''}`, onClick: () => { consulta.aba = k; consulta.busca = ''; est.mensagem = null; desenhar(); } }, t)));
   const corpo = h('div');
   const norm = (t) => String(t || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
@@ -599,6 +676,8 @@ function telaConsultar() {
     corpo.append(
       h('div', { class: 'filtros' }, filtros.map(([k, t]) => h('button', { type: 'button', class: `opcao${consulta.filtro === k ? ' ativo' : ''}`, onClick: () => { consulta.filtro = k; desenhar(); } }, t))),
       lista.length ? h('ul', { class: 'lista' }, lista.map(cartaoEntrega)) : h('p', { class: 'suave' }, 'Nenhum pedido aberto neste filtro.'));
+  } else if (consulta.aba === 'agenda') {
+    corpo.append(...agendaCelular(inst.proximas_entregas || [], hoje));
   } else {
     const busca = h('input', { type: 'search', placeholder: consulta.aba === 'produtos' ? 'Buscar produto…' : 'Buscar cliente…', value: consulta.busca, autocomplete: 'off' });
     const lista = h('ul', { class: 'lista' });
