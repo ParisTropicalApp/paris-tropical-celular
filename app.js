@@ -83,6 +83,7 @@ async function carregarTudo() {
   est.fila = (await banco.listarFila()).sort((a, b) => (a.criado_em < b.criado_em ? 1 : -1));
   est.historico = (await banco.listarHistorico()).sort((a, b) => (a.recebido_em < b.recebido_em ? 1 : -1));
   est.chave = est.config ? await importarChave(est.config.chave) : null;
+  est.ultimaSync = await banco.lerConfig('ultima_sync') || null;
 }
 
 // ---------- conectar este celular ----------
@@ -152,15 +153,25 @@ function desenhar() {
   if (tela === 'despesa') return raiz.replaceChildren(telaDespesa());
   if (tela === 'cliente') return raiz.replaceChildren(telaCliente());
   if (tela === 'pedido') return raiz.replaceChildren(telaPedido());
-  if (tela === 'consultar') return raiz.replaceChildren(telaConsultar());
+  if (tela === 'historico') return raiz.replaceChildren(telaHistorico());
   if (tela === 'config') return raiz.replaceChildren(telaConfig());
-  return raiz.replaceChildren(telaInicio());
+  return raiz.replaceChildren(telaConsultar()); // a tela inicial é a consulta (Entregas, Agenda, Produtos, Clientes)
 }
 
-// banner como no computador: fundo creme com abacaxis; na tela inicial o logo, nas outras "‹" + título
-const topo = (titulo, voltar) => h('header', { class: 'topo' },
-  voltar ? h('button', { class: 'voltar', type: 'button', 'aria-label': 'Voltar', onClick: () => ir('inicio') }, '‹') : h('img', { src: 'logo-paris-tropical.png', alt: 'Paris Tropical', class: 'logo' }),
-  voltar || titulo !== 'Paris Tropical' ? h('h1', {}, titulo) : null);
+// banner como no computador: fundo creme com abacaxis. Tela inicial: logo à esquerda e "+" à direita (menu Novo pedido/despesa/cliente);
+// outras telas: "‹" + título.
+let menuAberto = false;
+const topo = (titulo, voltar) => {
+  if (voltar) return h('header', { class: 'topo' }, h('button', { class: 'voltar', type: 'button', 'aria-label': 'Voltar', onClick: () => ir('inicio') }, '‹'), h('h1', {}, titulo));
+  const novo = (t, classe, destino) => h('button', { type: 'button', class: `principal ${classe}`, onClick: () => { menuAberto = false; ir(destino); } }, t);
+  return h('header', { class: 'topo' },
+    h('img', { src: 'logo-paris-tropical.png', alt: 'Paris Tropical', class: 'logo' }),
+    h('span', { class: 'espaco' }),
+    !!est.config && h('button', { type: 'button', class: `mais${menuAberto ? ' aberto' : ''}`, 'aria-label': 'Novo…', 'aria-expanded': menuAberto, onClick: () => { menuAberto = !menuAberto; desenhar(); } }, menuAberto ? '×' : '+'),
+    menuAberto && h('button', { type: 'button', class: 'fundo-menu', 'aria-label': 'Fechar menu', onClick: () => { menuAberto = false; desenhar(); } }),
+    menuAberto && h('nav', { class: 'menu-novo', 'aria-label': 'Novo' },
+      novo('+ Novo pedido', 'vendas', 'pedido'), novo('+ Nova despesa', 'financas', 'despesa'), novo('+ Novo cliente', 'cadastro', 'cliente')));
+};
 
 function telaConectar() {
   const erro = h('p', { class: 'msg erro', role: 'alert' });
@@ -224,29 +235,28 @@ async function guardar(tipo, dados, mensagem, erroEl, botao) {
   sincronizar({ silencioso: true });
 }
 
-function telaInicio() {
-  const { espera, enviados, velhos } = contagens();
-  const msg = est.mensagem && h('p', { class: `msg ${est.mensagem.tipo}`, role: 'status' }, est.mensagem.texto);
-  const recentes = [...est.fila, ...est.historico].slice(0, 20);
-  return h('div', {},
-    topo('Paris Tropical'),
-    h('section', { class: 'cartao estado' },
-      h('div', {}, espera.length ? `${espera.length} item(ns) em espera de envio` : 'Nada em espera de envio'),
-      enviados.length > 0 && h('div', {}, `${enviados.length} enviado(s), aguardando o computador`),
-      velhos.length > 0 && h('div', { class: 'alerta' }, `⚠ ${velhos.length} item(ns) há mais de um dia sem chegar ao computador. Abra o app com internet e confira se o programa do computador está sincronizando.`),
-      h('div', { class: 'suave' }, est.inst ? `Dados do computador de ${dataHora(est.inst.gerado_em)}` : 'Ainda sem dados do computador'),
-      msg),
-    h('div', { class: 'acoes-inicio' },
-      h('button', { class: 'grande destaque', type: 'button', onClick: () => { est.mensagem = null; ir('consultar'); } }, `📋 Próximas entregas${(() => { const n = (est.inst?.proximas_entregas || []).filter((p) => p.data_entrega && p.data_entrega <= hojeLocal()).length; return n ? ` (${n} hoje)` : ''; })()} · Consultar`),
-      h('button', { class: 'grande principal vendas', type: 'button', onClick: () => ir('pedido') }, '+ Novo pedido'),
-      h('button', { class: 'grande principal financas', type: 'button', onClick: () => ir('despesa') }, '+ Nova despesa'),
-      h('button', { class: 'grande cadastro', type: 'button', onClick: () => ir('cliente') }, '+ Novo cliente')),
+/** Pé da tela inicial: avisos da fila, Sincronizar (com a hora da última sincronização), Histórico e Configuração. */
+function rodapeInicio() {
+  const { espera, velhos } = contagens();
+  return h('div', { class: 'rodape-inicio' },
+    velhos.length > 0 && h('div', { class: 'alerta' }, `⚠ ${velhos.length} item(ns) há mais de um dia sem chegar ao computador. Abra o app com internet e confira se o programa do computador está sincronizando.`),
     // contador = o que ainda não saiu do celular (fica guardado aqui até haver internet)
     h('button', { class: 'grande sincronizar', type: 'button', disabled: est.sincronizando, onClick: () => sincronizar() },
       est.sincronizando ? 'Sincronizando…' : '🔄 Sincronizar',
       !est.sincronizando && espera.length > 0 && h('span', { class: 'contador', 'aria-label': `${espera.length} em espera de envio` }, String(espera.length))),
-    recentes.length > 0 && h('section', { class: 'cartao' }, h('h2', {}, 'Recentes'), h('ul', { class: 'lista' }, recentes.map(linhaItem))),
-    h('footer', {}, h('button', { class: 'link', type: 'button', onClick: () => ir('config') }, 'Configuração')));
+    h('p', { class: 'suave ultima' }, est.ultimaSync ? `Última sincronização: ${dataHora(est.ultimaSync)}` : 'Ainda não sincronizado'),
+    h('footer', {}, h('button', { class: 'link', type: 'button', onClick: () => ir('historico') }, 'Histórico'), ' · ', h('button', { class: 'link', type: 'button', onClick: () => ir('config') }, 'Configuração')));
+}
+
+const DIAS_HISTORICO = 7;
+/** O que foi feito neste celular nos últimos 7 dias (em espera, enviado, recebido pelo computador). */
+function telaHistorico() {
+  const limite = Date.now() - DIAS_HISTORICO * UM_DIA;
+  const itens = [...est.fila, ...est.historico].filter((i) => Date.parse(i.criado_em) >= limite)
+    .sort((a, b) => (a.criado_em < b.criado_em ? 1 : -1));
+  return h('div', {}, topo('Histórico', true),
+    h('p', { class: 'suave' }, `O que foi registrado neste celular nos últimos ${DIAS_HISTORICO} dias.`),
+    h('section', { class: 'cartao' }, itens.length ? h('ul', { class: 'lista' }, itens.map(linhaItem)) : h('p', { class: 'suave' }, 'Nada nos últimos dias.')));
 }
 
 function telaDespesa() {
@@ -703,9 +713,9 @@ function telaConsultar() {
     preencher();
     corpo.append(busca, lista);
   }
-  return h('div', {}, topo('Consultar', true),
-    h('p', { class: 'suave dados-de' }, inst.gerado_em ? `Dados do computador de ${dataHora(inst.gerado_em)}` : 'Ainda sem dados do computador: sincronize com internet.'),
-    abas, msg, h('section', { class: 'cartao' }, corpo));
+  return h('div', {}, topo('Paris Tropical'),
+    !inst.gerado_em && h('p', { class: 'msg info' }, 'Ainda sem dados do computador: sincronize com internet.'),
+    msg, abas, h('section', { class: 'cartao' }, corpo), rodapeInicio());
 }
 
 function telaConfig() {
